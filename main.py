@@ -97,17 +97,26 @@ _MAXF = 128
 _MAXG = 96
 
 
-def _solve_one(board, blank, i0, i1, i2, m0, m1, m2):
+def _solve_one(board, blank, i0, i1, i2, m0, m1, m2, buckets, topg):
     """Optimal move count for one board, by exact A* search."""
-    d0 = B0[i0]
-    d1 = B1[i1]
-    d2 = (N2[i2 >> 1] >> ((i2 & 1) << 2)) & 15
+    # Local bindings: the inner loop runs hundreds of thousands of times.
+    B0l = B0
+    B1l = B1
+    N2l = N2
+    NBRl = NBR
+    GOFl = _GOF
+    DDl = _DD
+    DSHl = _DSH
+    DMDl = _DMD
+    SWAPl = _SWAP
+    INF = 1 << 30
+    d0 = B0l[i0]
+    d1 = B1l[i1]
+    d2 = (N2l[i2 >> 1] >> ((i2 & 1) << 2)) & 15
     h0 = m0 + m1 + m2 + 2 * (d0 + d1 + d2)
     if h0 == 0:
         return 0
     closed = {board: 0}
-    buckets = [[[] for _ in range(_MAXG)] for _ in range(_MAXF)]
-    topg = [-1] * _MAXF
     buckets[h0][0].append((board, blank, i0, i1, i2, m0, m1, m2))
     topg[h0] = 0
     curf = h0
@@ -123,43 +132,55 @@ def _solve_one(board, blank, i0, i1, i2, m0, m1, m2):
             while tg >= 0 and not buckets[curf][tg]:
                 tg -= 1
             topg[curf] = tg
-        if cget(b, 1 << 30) != g:
+        if cget(b, INF) != g:
             continue
-        v0 = B0[a0]
-        v1 = B1[a1]
-        v2 = (N2[a2 >> 1] >> ((a2 & 1) << 2)) & 15
+        v0 = B0l[a0]
+        v1 = B1l[a1]
+        v2 = (N2l[a2 >> 1] >> ((a2 & 1) << 2)) & 15
         h = q0 + q1 + q2 + 2 * (v0 + v1 + v2)
         if h == 0:
             return g
         g1 = g + 1
-        for nb in NBR[bl]:
+        for nb in NBRl[bl]:
             tile = (b >> (4 * nb)) & 15
-            nb_board = b ^ _SWAP[(bl * 16 + nb) * 16 + tile]
-            if cget(nb_board, 1 << 30) <= g1:
+            nb_board = b ^ SWAPl[(bl * 16 + nb) * 16 + tile]
+            if cget(nb_board, INF) <= g1:
                 continue
-            gi = _GOF[tile]
-            dd = _DD[bl * 16 + nb]
+            gi = GOFl[tile]
+            dd = DDl[bl * 16 + nb]
             ni0 = a0 + dd
             ni1 = a1 + dd
             ni2 = a2 + dd
-            dm = _DMD[(tile * 16 + bl) * 16 + nb]
+            dm = DMDl[(tile * 16 + bl) * 16 + nb]
             if gi == 0:
-                ni0 += _DSH[(bl * 16 + nb) * 16 + tile]
-                nv = B0[ni0]
+                ni0 += DSHl[(bl * 16 + nb) * 16 + tile]
+                nv = B0l[ni0]
                 nh = h - (q0 + 2 * v0) + (q0 + dm + 2 * nv)
                 nq0, nq1, nq2 = q0 + dm, q1, q2
             elif gi == 1:
-                ni1 += _DSH[(bl * 16 + nb) * 16 + tile]
-                nv = B1[ni1]
+                ni1 += DSHl[(bl * 16 + nb) * 16 + tile]
+                nv = B1l[ni1]
                 nh = h - (q1 + 2 * v1) + (q1 + dm + 2 * nv)
                 nq0, nq1, nq2 = q0, q1 + dm, q2
             else:
-                ni2 += _DSH[(bl * 16 + nb) * 16 + tile]
-                nv = (N2[ni2 >> 1] >> ((ni2 & 1) << 2)) & 15
+                ni2 += DSHl[(bl * 16 + nb) * 16 + tile]
+                nv = (N2l[ni2 >> 1] >> ((ni2 & 1) << 2)) & 15
                 nh = h - (q2 + 2 * v2) + (q2 + dm + 2 * nv)
                 nq0, nq1, nq2 = q0, q1, q2 + dm
             nf = g1 + nh
             closed[nb_board] = g1
+            # Bounds guard: f/g stay well inside the preallocated
+            # buckets for boards needing <=60 moves, but grow the
+            # table instead of crashing if an unexpected board appears.
+            if nf >= len(buckets):
+                need = nf - len(buckets) + 1
+                buckets.extend([[] for _ in range(len(buckets[0]))]
+                               for _ in range(need))
+                topg.extend([-1] * need)
+            if g1 >= len(buckets[nf]):
+                extra = g1 - len(buckets[nf]) + 1
+                for row in buckets:
+                    row.extend([] for _ in range(extra))
             buckets[nf][g1].append((nb_board, nb, ni0, ni1, ni2, nq0, nq1, nq2))
             if g1 > topg[nf]:
                 topg[nf] = g1
@@ -198,10 +219,21 @@ def main():
     case_id = in_name[:-3]
     with open(os.path.join(in_dir, in_name), "r", encoding="utf-8") as fh:
         nums = [int(x) for x in fh.read().split()]
+    # Bucket stacks are reused across boards and cleared fully after
+    # each board (cheaper than tracking touched buckets per push).
+    buckets = [[[] for _ in range(_MAXG)] for _ in range(_MAXF)]
+    topg = [-1] * _MAXF
     out_lines = []
     for k in range(0, len(nums) - 15, 16):
         board, blank, i0, i1, i2, m0, m1, m2 = _board_data(nums[k:k + 16])
-        out_lines.append(str(_solve_one(board, blank, i0, i1, i2, m0, m1, m2)))
+        out_lines.append(str(_solve_one(board, blank, i0, i1, i2, m0, m1, m2,
+                                        buckets, topg)))
+        for row in buckets:
+            for stack in row:
+                if stack:
+                    stack.clear()
+        for f in range(len(topg)):
+            topg[f] = -1
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, case_id + ".out"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(out_lines) + "\n")
